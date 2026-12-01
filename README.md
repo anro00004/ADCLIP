@@ -33,7 +33,7 @@ So every new sequence goes through a quick MUSCLE alignment step first
 To skip it on later runs, save the alignment once with `--save_alignment` and
 pass it back with `--aligned_fasta`. The saved file contains the 1AMU row and
 your sequence IDs, which is what `--aligned_fasta` requires; you still pass the
-unaligned FASTA (`--fasta` / `--corpus_fasta`) alongside it.
+unaligned FASTA (`--fasta` / `--retrieval_pool`) alongside it.
 
 ```
 # first run: align with MUSCLE and keep the result
@@ -48,21 +48,26 @@ adclip query_adomain --fasta new.fasta --aligned_fasta new_aln.fasta
 ```
 adclip query_adomain --fasta new.fasta [--substrates smiles.csv] [--alignment_context training|path.fasta] \
     [--aligned_fasta aln.fasta | --save_alignment aln.fasta] \
-    [--checkpoint baseline|complete|path] [--top_k 20] [--out results.csv]
+    [--checkpoint complete|path] [--top_k 20] [--out results.csv]
 
-adclip query_substrate --smiles "..." [--corpus_fasta candidates.fasta] [--pool training|path.fasta] \
+adclip query_substrate --smiles "..." [--retrieval_pool candidates.fasta] \
+    [--alignment_context training|path.fasta] \
     [--aligned_fasta aln.fasta | --save_alignment aln.fasta] \
-    [--checkpoint baseline|complete|path] [--top_k 20] [--out results.csv]
+    [--checkpoint complete|path] [--top_k 20] [--out results.csv]
 
-adclip cpt --pairs new_pairs.csv --checkpoint baseline \
-    [--lr 1e-4] [--epochs 50] [--patience 5] [--l_atp 0.2] [--l_prop 0.3] [--batch_size 64] \
-    [--pool training|path.fasta] [--threads 4] [--val_pairs val_pairs.csv] [--val_split substrate|row] \
+adclip cpt --pairs new_pairs.csv --checkpoint complete \
+    [--lr 1e-4] [--epochs 50] [--patience 5] [--batch_size 64] \
+    [--alignment_context training|path.fasta] [--threads 4] [--val_pairs val_pairs.csv] [--val_split substrate|row] \
     --out my_checkpoint.pt
 ```
 
 `--substrates smiles.csv` columns: `name,smiles`.
 `--aligned_fasta` / `--save_alignment` for `query_substrate` only apply with
-`--corpus_fasta` (the bundled corpus is already aligned).
+`--retrieval_pool` (the bundled corpus is already aligned).
+`--retrieval_pool` is the set of A-domains that get ranked; `--alignment_context`
+is only extra sequences aligned alongside them to place the anchor columns, and
+is never ranked. It has no effect with `--aligned_fasta`, which already fixes
+those columns, and passing both is an error.
 `--pairs new_pairs.csv` columns: `a_domain_sequence`, plus `smiles` (for a
 brand-new substrate) and/or `substrate_name` (for a substrate the checkpoint
 already knows).
@@ -72,7 +77,7 @@ already knows).
 ```python
 from adclip import ADCLIP
 
-model = ADCLIP.load(checkpoint="complete")  # or "baseline", or a .pt path
+model = ADCLIP.load(checkpoint="complete")  # or a .pt path
 
 # A-domain -> ranked substrates
 df = model.query_adomain("new.fasta", save_alignment_path="aln.fasta")   # first run
@@ -85,31 +90,10 @@ df = model.query_substrate("C1CCNC(C1)C(=O)O")
 model.continue_pretrain("new_pairs.csv", out_checkpoint="my_checkpoint.pt")
 ```
 
-## Two checkpoints
+## Checkpoint
 
-- **`baseline`** — zero-shot: hasn't seen 5 held-out test substrates
-  (`p-hydroxyphenylglycine`, `piperazic_acid`, `p-aminobenzoic_acid`,
-  `2-aminoadipic_acid`, `pipecolic_acid`).
-- **`complete`** — trained on the full dataset, all 43 substrates included.
-  Epoch count (9) picked via cross-validation.
-
-### Paper checkpoints
-
-`data/checkpoints/paper_checkpoints/` holds the reference checkpoints behind
-the paper's Continual PreTraining protocol, organized by training step:
-
-```
-paper_checkpoints/
-  zeroshot/            --- baseline_zeroshot.pt (0 shots — same model as `baseline`)
-  step1/step1_plan{0..4}.pt   --- after 1 shot of each held-out substrate, 5 independent plans
-  step2/step2_plan{0..4}.pt   --- after 2 shots
-  step3/step3_plan{0..4}.pt   --- after 3 shots
-```
-
-Each `plan` is an independent run with its own random ordering of which
-examples get added at each step. These aren't registered as named
-checkpoints (`config.checkpoint_path`/`ADCLIP.load` don't know about them) —
-load one directly by its file path instead.
+- **`complete`** — trained on the full (motif-deduplicated) dataset, all 43
+  substrates included. Epoch count (9) picked via cross-validation.
 
 
 ## Repo layout
@@ -119,9 +103,6 @@ src/adclip/      --- the package
   data/          --- checkpoints, fingerprints, 1AMU reference, training corpus
     checkpoints/
       complete.pt
-      paper_checkpoints/
-        zeroshot/baseline_zeroshot.pt
-        step1/, step2/, step3/  --- reference checkpoints for the paper's few-shot claim
 tests/           --- alignment round-trip, query, and CPT smoke tests
 docs/            --- environment prerequisites
 ```

@@ -22,7 +22,7 @@ def test_small_pool_recovers_known_code_idx():
 
         result = alignment.align_new_sequences(
             {query_row.new_domain_id: query_row.a_domain_sequence},
-            pool=str(pool_path), threads=2, verbose=False)
+            alignment_context=str(pool_path), threads=2, verbose=False)
 
     recovered = result[query_row.new_domain_id]["code_idx"]
     truth = query_row.code_idx

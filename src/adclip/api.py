@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import torch
 import os
-from . import alignment, config, corpus, cpt as cpt_module, features, retrieval
+from . import alignment, config, corpus, cpt as cpt_module, features, motifs, retrieval
 from . import substrates as substrates_module
 from .model import DualEncoder
 
@@ -14,6 +14,8 @@ class ADCLIP:
         self.model = model
         self.device = device
         self.checkpoint_name = checkpoint_name  # "paper checkpoint" | "complete" | a path
+        self._motif_index = None
+        self._motif_snapshot_df = None  # set by continue_pretrain, before any checkpoint is written
 
 
     @classmethod
@@ -25,7 +27,8 @@ class ADCLIP:
         model.eval()
         return cls(model, device, checkpoint)
 
-    def save(self, out_path, meta: dict = None):
+    def save(self, out_path, meta: dict = None, motifs_df: pd.DataFrame = None):
+        os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
         torch.save(self.model.state_dict(), out_path)
         print(f"Saved checkpoint: {out_path}")
         if meta is not None:
@@ -33,10 +36,27 @@ class ADCLIP:
             with open(sidecar, "w") as f:
                 json.dump(meta, f, indent=2)
             print(f"Saved checkpoint metadata: {sidecar}")
+        if motifs_df is not None:
+            snapshot = config.sidecar_motifs_path(out_path)
+            motifs.write_snapshot(motifs_df, snapshot)
+            print(f"Saved training-motif snapshot: {snapshot} ({len(motifs_df)} rows)")
+
+    @property
+    def motif_index(self) -> dict:
+        """{code: {substrate: n_training_domains}} for the data behind this checkpoint.
+
+        Built from the checkpoint's own `.motifs.csv` snapshot when one exists, so
+        CPT pairs stay visible long after the csv they came from is gone; the
+        shipped checkpoints have no snapshot and fall back to the bundled corpus.
+        """
+        if self._motif_index is None:
+            self._motif_index = motifs.load_motif_index(
+                self.checkpoint_name, snapshot_df=self._motif_snapshot_df)
+        return self._motif_index
 
   
     def query_adomain(self, sequences, substrate_smiles: dict = None,
-                       pool: str = "training", top_k: int = None,
+                       alignment_context: str = "training", top_k: int = None,
                        threads: int = 4, aligned_fasta: str = None,
                        save_alignment_path: str = None) -> pd.DataFrame:
         """
@@ -56,7 +76,8 @@ class ADCLIP:
         else:
             seq_dict = dict(sequences)
 
-        aligned = alignment.align_new_sequences(seq_dict, pool=pool, threads=threads,
+        aligned = alignment.align_new_sequences(seq_dict, alignment_context=alignment_context,
+                                                threads=threads,
                                                 aligned_fasta=aligned_fasta,
                                                 save_alignment_path=save_alignment_path)
 
@@ -75,28 +96,29 @@ class ADCLIP:
                 seq_id, z_ad, substrate_ids, substrate_latents, target_col="substrate", top_k=top_k,
                 unresolved_positions=aligned[seq_id]["unresolved_positions"],
                 code=features.code_idx_to_residues(seq, code_idx), code_idx=code_idx))
-        return pd.concat(frames, ignore_index=True)
+        return motifs.annotate(pd.concat(frames, ignore_index=True), self.motif_index)
 
    
-    def query_substrate(self, smiles: str, corpus_fasta: str = None,
-                            pool: str = "training", top_k: int = None,
+    def query_substrate(self, smiles: str, retrieval_pool: str = None,
+                            alignment_context: str = "training", top_k: int = None,
                             threads: int = 4, aligned_fasta: str = None,
                             save_alignment_path: str = None) -> pd.DataFrame:
 
-        if corpus_fasta is None and (aligned_fasta is not None or save_alignment_path is not None):
-            raise ValueError("aligned_fasta / save_alignment_path only apply with corpus_fasta; "
+        if retrieval_pool is None and (aligned_fasta is not None or save_alignment_path is not None):
+            raise ValueError("aligned_fasta / save_alignment_path only apply with retrieval_pool; "
                              "the bundled corpus is already aligned.")
 
         z_aa = substrates_module.generate_latent_from_smiles(self.model, smiles, self.device)
 
-        if corpus_fasta is None:
+        if retrieval_pool is None:
             corpus_df = corpus.load_default_corpus_df()
             adomain_ids, adomain_latents, code_map, code_idx_map = corpus.build_latent_adomains_from_df(
                 self.model, corpus_df, self.device)
             unresolved_map = {i: [] for i in adomain_ids}
         else:
             adomain_ids, adomain_latents, unresolved_map, code_map, code_idx_map = corpus.build_latent_adomains_from_fasta(
-                self.model, corpus_fasta, self.device, pool=pool, threads=threads,
+                self.model, retrieval_pool, self.device, alignment_context=alignment_context,
+                threads=threads,
                 aligned_fasta=aligned_fasta, save_alignment_path=save_alignment_path)
 
         df = retrieval.rank_against_pool(smiles, z_aa, adomain_ids, adomain_latents,
@@ -104,12 +126,13 @@ class ADCLIP:
         df["unresolved_positions"] = df["a_domain_id"].map(unresolved_map)
         df["code"] = df["a_domain_id"].map(code_map)
         df["code_idx"] = df["a_domain_id"].map(code_idx_map)
-        return df
+        return motifs.annotate(df, self.motif_index)
 
 
     def continue_pretrain(self, pairs_csv: str, lr: float = 1e-4, epochs: int = 50,
-                            patience: int = 5, l_atp: float = 0.2, l_prop: float = 0.3,
-                            batch_size: int = 64, pool: str = "training", threads: int = 4,
+                            patience: int = 5,
+                            batch_size: int = 64, alignment_context: str = "training",
+                            threads: int = 4,
                             val_pairs_csv: str = None, val_split: str = "substrate",
                             out_checkpoint: str = None) -> "ADCLIP":
         def _validate_pairs_columns(df, label):
@@ -132,8 +155,8 @@ class ADCLIP:
 
         self.model, report = cpt_module.continue_pretrain(
             self.model, self.checkpoint_name, pairs_df, self.device,
-            lr=lr, epochs=epochs, patience=patience, l_atp=l_atp, l_prop=l_prop,
-            batch_size=batch_size, pool=pool, threads=threads,
+            lr=lr, epochs=epochs, patience=patience,
+            batch_size=batch_size, alignment_context=alignment_context, threads=threads,
             val_pairs_df=val_pairs_df, val_split=val_split)
 
         print("\n[cpt] new-pair cosine, before vs after:")
@@ -144,10 +167,18 @@ class ADCLIP:
             print("\n[cpt] zero-shot check (substrates the base checkpoint never trained on), before vs after:")
             print(report["zero_shot_check"].to_string(index=False))
 
+        # Snapshot the labelled data this checkpoint has now seen, so later queries can
+        # flag motifs from the new pairs and not just from the bundled corpus. Cached on
+        # the instance too, since without out_checkpoint there is no sidecar to read back.
+        self._motif_snapshot_df = motifs.build_snapshot(
+            cpt_pairs_df=report.get("cpt_pairs_df"),
+            cpt_val_pairs_df=report.get("cpt_val_pairs_df"))
+        self._motif_index = None
+
         if out_checkpoint:
             new_meta = {**base_meta, "desc_mean": report["desc_mean"], "desc_std": report["desc_std"],
                         "held_out_substrates": report["held_out_substrates"]}
-            self.save(out_checkpoint, meta=new_meta)
+            self.save(out_checkpoint, meta=new_meta, motifs_df=self._motif_snapshot_df)
         self.checkpoint_name = out_checkpoint or f"{self.checkpoint_name}+cpt"
         self._last_cpt_report = report
         return self

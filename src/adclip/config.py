@@ -37,7 +37,7 @@ def checkpoint_path(name: str) -> Path:
     path = Path(name)
     if not path.exists():
         raise FileNotFoundError(
-            f"'{name}' is neither a known checkpoint name (baseline, complete) "
+            f"'{name}' is neither a known checkpoint name (complete) "
             f"nor an existing file path."
         )
     return path 
@@ -45,6 +45,10 @@ def checkpoint_path(name: str) -> Path:
 
 def sidecar_meta_path(checkpoint_path) -> Path:
     return Path(checkpoint_path).with_suffix(".meta.json")
+
+
+def sidecar_motifs_path(checkpoint_path) -> Path:
+    return Path(checkpoint_path).with_suffix(".motifs.csv")
 
 
 def checkpoint_meta(name: str) -> dict:

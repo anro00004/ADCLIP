@@ -121,14 +121,8 @@ class DualEncoder(nn.Module):
         labels = torch.arange(z_aa.size(0), device=logits.device)
         return (F.cross_entropy(logits, labels) + F.cross_entropy(logits.T, labels)) / 2
 
-    def compute_atp_loss(self, z_aa, z_ad):
-        return sum(
-            torch.linalg.vector_norm(z_ad[i] - z_aa[i]) ** 2 / z_ad.shape[0]
-            for i in range(len(z_ad)))
-
-  
     def optimize(self, train_dataloader, val_dataloader, weights_dict,
-                 epochs, patience, l_atp, l_prop, lr, device, weight_decay=1e-3):
+                 epochs, patience, lr, device, weight_decay=1e-3):
 
         optimizer = torch.optim.Adam(self.parameters(), lr=lr, weight_decay=weight_decay)
         scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
@@ -143,19 +137,14 @@ class DualEncoder(nn.Module):
             self.train()
             total_loss = 0.0
 
-            for aa_batch, ad_batch, substrate, prop_targets in train_dataloader:
+            for aa_batch, ad_batch, substrate, _ in train_dataloader:
                 aa_batch = aa_batch.to(device)
                 ad_batch = ad_batch.to(device)
-                prop_targets = prop_targets.to(device)
 
-                z_aa, z_ad, temperature, _, prop_pred = self.forward(aa_batch, ad_batch)
+                z_aa, z_ad, temperature, _, _ = self.forward(aa_batch, ad_batch)
 
-                prop_loss = F.mse_loss(prop_pred, prop_targets)
-                atp_loss = self.compute_atp_loss(z_aa, z_ad)
-                contrastive_loss = self.compute_class_balanced_loss(
+                loss = self.compute_class_balanced_loss(
                     z_aa, z_ad, temperature, substrate, weights_dict)
-
-                loss = contrastive_loss + l_atp * atp_loss + l_prop * prop_loss
 
                 optimizer.zero_grad()
                 loss.backward()
@@ -178,9 +167,7 @@ class DualEncoder(nn.Module):
                     aa_val = aa_val.to(device)
                     ad_val = ad_val.to(device)
                     z_aa_v, z_ad_v, temp_v, _, _ = self.forward(aa_val, ad_val)
-                    contrastive_loss = self.compute_loss(z_aa_v, z_ad_v, temp_v, substrate_val)
-                    atp_loss = self.compute_atp_loss(z_aa_v, z_ad_v)
-                    val_loss += (contrastive_loss + l_atp * atp_loss).item()
+                    val_loss += self.compute_loss(z_aa_v, z_ad_v, temp_v, substrate_val).item()
 
             val_loss /= len(val_dataloader)
             scheduler.step(val_loss)

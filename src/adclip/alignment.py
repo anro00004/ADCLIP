@@ -105,18 +105,20 @@ def get_code_idx(aligned_seq: str, aligned_columns_1idx: list):
     return code_idx
 
 
-def _load_pool_records(pool: str) -> dict:
-    if pool == "training":
+def _load_pool_records(alignment_context: str) -> dict:
+    if alignment_context == "training":
         return read_fasta(config.DEFAULT_CORPUS_FASTA)
     else:
-        pool_path = Path(pool)
+        pool_path = Path(alignment_context)
     if not pool_path.exists():
-        raise AlignmentError(f"pool='{pool}' is neither \"training\" nor an existing FASTA path.")
+        raise AlignmentError(f"alignment_context='{alignment_context}' is neither \"training\" "
+                              f"nor an existing FASTA path.")
     return read_fasta(pool_path)
 
 
 
-def align_new_sequences(new_sequences: dict, pool: str = "training", threads: int = 4,
+def align_new_sequences(new_sequences: dict, alignment_context: str = "training",
+                         threads: int = 4,
                          verbose: bool = True, aligned_fasta=None,
                          save_alignment_path=None) -> dict:
     """new_sequences: {id -> raw unaligned A-domain sequence}.
@@ -129,6 +131,9 @@ def align_new_sequences(new_sequences: dict, pool: str = "training", threads: in
     if aligned_fasta is not None and save_alignment_path is not None:
         raise ValueError("save_alignment_path only applies when MUSCLE runs; "
                          "don't combine it with aligned_fasta.")
+    if aligned_fasta is not None and alignment_context != "training":
+        raise ValueError("Alignment is skipped when aligned_fasta is given, so "
+                         "alignment_context has no effect -- pass one or the other.")
 
     ref_records = read_fasta(config.REFERENCE_1AMU_FASTA)
     if len(ref_records) != 1:
@@ -136,7 +141,7 @@ def align_new_sequences(new_sequences: dict, pool: str = "training", threads: in
                               f"found {len(ref_records)}.")
     (ref_id, ref_seq), = ref_records.items()
     if aligned_fasta is None:
-        pool_records = _load_pool_records(pool)
+        pool_records = _load_pool_records(alignment_context)
 
         combined = {ref_id: ref_seq, **pool_records, **new_sequences}
         if len(combined) != 1 + len(pool_records) + len(new_sequences):
@@ -151,7 +156,8 @@ def align_new_sequences(new_sequences: dict, pool: str = "training", threads: in
 
             if verbose:
                 print(f"  Aligning {len(new_sequences)} new sequence(s) against 1AMU "
-                      f"+ pool='{pool}' ({len(pool_records)} sequences) with MUSCLE...")
+                      f"+ alignment_context='{alignment_context}' ({len(pool_records)} "
+                      f"sequences) with MUSCLE...")
             run_muscle(in_fasta, out_fasta, threads=threads, verbose=verbose)
             if save_alignment_path is not None:
                 shutil.copy(out_fasta, save_alignment_path)

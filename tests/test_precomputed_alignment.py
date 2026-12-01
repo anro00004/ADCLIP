@@ -30,7 +30,8 @@ def test_saved_alignment_roundtrip_matches_muscle():
         aln_path = Path(tmp) / "aln.fasta"
 
         fresh = alignment.align_new_sequences(
-            queries, pool=str(pool_path), threads=2, verbose=False, save_alignment_path=aln_path)
+            queries, alignment_context=str(pool_path), threads=2, verbose=False,
+            save_alignment_path=aln_path)
 
         assert aln_path.exists()
         saved = alignment.read_fasta(aln_path)
@@ -39,7 +40,7 @@ def test_saved_alignment_roundtrip_matches_muscle():
         assert set(queries) <= set(saved)
 
         reused = alignment.align_new_sequences(
-            queries, pool=str(pool_path), verbose=False, aligned_fasta=aln_path)
+            queries, verbose=False, aligned_fasta=aln_path)
 
     assert reused == fresh
 
@@ -67,12 +68,12 @@ def test_alignment_missing_query_id_raises():
             alignment.align_new_sequences({"q": "MSTA"}, verbose=False, aligned_fasta=aln_path)
 
 
-def test_query_substrate_rejects_alignment_args_without_corpus_fasta():
+def test_query_substrate_rejects_alignment_args_without_retrieval_pool():
     # the guard runs before the model is touched, so no checkpoint is needed
     model = ADCLIP(model=None, device="cpu", checkpoint_name="unused")
-    with pytest.raises(ValueError, match="corpus_fasta"):
+    with pytest.raises(ValueError, match="retrieval_pool"):
         model.query_substrate("C1CCNC(C1)C(=O)O", aligned_fasta="aln.fasta")
-    with pytest.raises(ValueError, match="corpus_fasta"):
+    with pytest.raises(ValueError, match="retrieval_pool"):
         model.query_substrate("C1CCNC(C1)C(=O)O", save_alignment_path="aln.fasta")
 
 
@@ -82,7 +83,7 @@ def test_query_adomain_with_saved_alignment_matches_fresh_run():
         aln_path = Path(tmp) / "aln.fasta"
 
         model = ADCLIP.load(checkpoint="complete", device="cpu")
-        fresh = model.query_adomain(queries, pool=str(pool_path), threads=2, top_k=5,
+        fresh = model.query_adomain(queries, alignment_context=str(pool_path), threads=2, top_k=5,
                                     save_alignment_path=aln_path)
         reused = model.query_adomain(queries, top_k=5, aligned_fasta=aln_path)
 

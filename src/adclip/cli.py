@@ -27,15 +27,17 @@ def cmd_query_adomain(args):
     else:
         substrate_smiles = None
     df = model.query_adomain(args.fasta, substrate_smiles=substrate_smiles,
-                              pool=args.alignment_context, top_k=args.top_k, threads=args.threads,
+                              alignment_context=args.alignment_context,
+                              top_k=args.top_k, threads=args.threads,
                               aligned_fasta=args.aligned_fasta, save_alignment_path=args.save_alignment)
     _print_and_save(df, args.out)
 
 
 def cmd_query_substrate(args):
     model = ADCLIP.load(checkpoint=args.checkpoint, device=args.device)
-    df = model.query_substrate(args.smiles, corpus_fasta=args.corpus_fasta,
-                                   pool=args.pool, top_k=args.top_k, threads=args.threads,
+    df = model.query_substrate(args.smiles, retrieval_pool=args.retrieval_pool,
+                                   alignment_context=args.alignment_context,
+                                   top_k=args.top_k, threads=args.threads,
                                    aligned_fasta=args.aligned_fasta, save_alignment_path=args.save_alignment)
     _print_and_save(df, args.out)
 
@@ -44,8 +46,9 @@ def cmd_cpt(args):
     model = ADCLIP.load(checkpoint=args.checkpoint, device=args.device)
     model.continue_pretrain(
         args.pairs, lr=args.lr, epochs=args.epochs, patience=args.patience,
-        l_atp=args.l_atp, l_prop=args.l_prop, batch_size=args.batch_size,
-        pool=args.pool, threads=args.threads, val_pairs_csv=args.val_pairs, val_split=args.val_split,
+        batch_size=args.batch_size,
+        alignment_context=args.alignment_context, threads=args.threads,
+        val_pairs_csv=args.val_pairs, val_split=args.val_split,
         out_checkpoint=args.out)
 
 
@@ -65,7 +68,7 @@ def build_parser():
                           "Must contain the 1AMU row and every query ID.")
     qa.add_argument("--save_alignment", default=None,
                      help="write MUSCLE's alignment to this FASTA path for reuse via --aligned_fasta")
-    qa.add_argument("--checkpoint", default="complete", help="baseline | complete | path to a .pt file")
+    qa.add_argument("--checkpoint", default="complete", help="complete | path to a .pt file")
     qa.add_argument("--top_k", type=int, default=None)
     qa.add_argument("--threads", type=int, default=4, help="MUSCLE alignment threads")
     qa.add_argument("--out", default="query_adomain_results.csv", help="write results to CSV (default: %(default)s)")
@@ -74,21 +77,24 @@ def build_parser():
 
     qs = sub.add_parser("query_substrate", help="substrate SMILES -> ranked A-domains")
     qs.add_argument("--smiles", required=True)
-    qs.add_argument("--corpus_fasta", default=None,
-                     help="raw/unaligned candidate A-domains (default: bundled training corpus)")
-    qs.add_argument("--pool", default="training",
-                     help='alignment pool for --corpus-fasta (ignored for the default corpus)')
+    qs.add_argument("--retrieval_pool", default=None,
+                     help="raw/unaligned candidate A-domains to rank (default: bundled "
+                          "training corpus)")
+    qs.add_argument("--alignment_context", default="training",
+                     help='alignment context for --retrieval_pool: "training" (the full bundled '
+                          'corpus) or a path to an unaligned FASTA. These sequences are only '
+                          'aligned alongside, never ranked. Ignored for the default corpus.')
     qs.add_argument("--aligned_fasta", default=None,
                      help="precomputed alignment (e.g. from --save_alignment); skips MUSCLE. "
-                          "Must contain the 1AMU row and every --corpus_fasta ID. "
-                          "Only used with --corpus_fasta.")
+                          "Must contain the 1AMU row and every --retrieval_pool ID. "
+                          "Only used with --retrieval_pool.")
     qs.add_argument("--save_alignment", default=None,
                      help="write MUSCLE's alignment to this FASTA path for reuse via --aligned_fasta. "
-                          "Only used with --corpus_fasta.")
+                          "Only used with --retrieval_pool.")
     qs.add_argument("--checkpoint", default="complete")
     qs.add_argument("--top_k", type=int, default=None)
     qs.add_argument("--threads", type=int, default=4,
-                     help="MUSCLE alignment threads (only used when --corpus_fasta is given)")
+                     help="MUSCLE alignment threads (only used when --retrieval_pool is given)")
     qs.add_argument("--out", default="query_substrate_results.csv", help="write results to CSV (default: %(default)s)")
     qs.add_argument("--device", default="cpu")
     qs.set_defaults(func=cmd_query_substrate)
@@ -98,14 +104,12 @@ def build_parser():
                       help="CSV with column a_domain_sequence, plus smiles (for a brand-new "
                            "substrate) and/or substrate_name (for a substrate the checkpoint "
                            "already knows)")
-    cpt.add_argument("--checkpoint", default="complete", help="baseline | complete | path")
+    cpt.add_argument("--checkpoint", default="complete", help="complete | path to a .pt file")
     cpt.add_argument("--lr", type=float, default=1e-4)
     cpt.add_argument("--epochs", type=int, default=50)
     cpt.add_argument("--patience", type=int, default=5)
-    cpt.add_argument("--l_atp", type=float, default=0.2)
-    cpt.add_argument("--l_prop", type=float, default=0.3)
     cpt.add_argument("--batch_size", type=int, default=64)
-    cpt.add_argument("--pool", default="training")
+    cpt.add_argument("--alignment_context", default="training")
     cpt.add_argument("--threads", type=int, default=4,
                       help="MUSCLE alignment threads -- bump this up on a multi-core machine "
                            "for a faster full-corpus alignment")

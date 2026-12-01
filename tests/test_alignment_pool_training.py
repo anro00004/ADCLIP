@@ -16,7 +16,8 @@ def test_training_pool_matches_static_mapping():
         query_row = samples_df.iloc[idx]
 
         result = alignment.align_new_sequences(
-            {query_row.new_domain_id: query_row.a_domain_sequence}, pool="training", threads=8)
+            {query_row.new_domain_id: query_row.a_domain_sequence}, alignment_context="training",
+            threads=8)
 
         recovered = result[query_row.new_domain_id]["code_idx"]
         truth = query_row.code_idx

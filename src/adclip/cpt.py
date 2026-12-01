@@ -92,11 +92,13 @@ def _resolve_new_pairs(pairs_df, known_substrate_names, aligned_info):
     return pd.DataFrame(rows)
 
 
-def _align_and_resolve_pairs(pairs_df, known_substrate_names, pool, threads, id_prefix):
+def _align_and_resolve_pairs(pairs_df, known_substrate_names, alignment_context, threads,
+                             id_prefix):
     pairs_df = pairs_df.reset_index(drop=True).copy()
     pairs_df["new_domain_id"] = [f"{id_prefix}_{i}" for i in range(len(pairs_df))]
     new_seqs = dict(zip(pairs_df["new_domain_id"], pairs_df["a_domain_sequence"]))
-    aligned_info = alignment.align_new_sequences(new_seqs, pool=pool, threads=threads)
+    aligned_info = alignment.align_new_sequences(new_seqs, alignment_context=alignment_context,
+                                                 threads=threads)
     return _resolve_new_pairs(pairs_df, known_substrate_names, aligned_info)
 
 
@@ -160,8 +162,8 @@ def _catastrophic_forgetting_check(model, device, train_df, aa_emb, aa_index_map
 
 
 def continue_pretrain(model: DualEncoder, base_checkpoint_name: str, pairs_df: pd.DataFrame,
-                        device, lr=1e-4, epochs=50, patience=5, l_atp=0.2, l_prop=0.3,
-                        batch_size=64, pool="training", threads=4,
+                        device, lr=1e-4, epochs=50, patience=5,
+                        batch_size=64, alignment_context="training", threads=4,
                         seed=DEFAULT_SEED, val_size=DEFAULT_VAL_SIZE, beta=DEFAULT_BETA,
                         val_pairs_df: pd.DataFrame = None, val_split: str = "substrate"):
 
@@ -179,7 +181,8 @@ def continue_pretrain(model: DualEncoder, base_checkpoint_name: str, pairs_df: p
 
 
     print(f"[cpt] aligning {len(pairs_df)} new A-domain sequence(s)...")
-    new_pairs_df = _align_and_resolve_pairs(pairs_df, known_names, pool, threads, "cpt_pair")
+    new_pairs_df = _align_and_resolve_pairs(pairs_df, known_names, alignment_context, threads,
+                                            "cpt_pair")
     print("[cpt] new pairs resolved to substrates:")
     for row in new_pairs_df.itertuples():
         tag = "existing" if row.own_smiles is None else "brand-new"
@@ -187,11 +190,12 @@ def continue_pretrain(model: DualEncoder, base_checkpoint_name: str, pairs_df: p
               + (f" [unresolved anchors: {row.unresolved_positions}]" if row.unresolved_positions else ""))
 
    
-    val_pair_smiles = {}
+    val_pair_smiles, val_resolved_df = {}, None
     if val_pairs_df is not None:
 
         train_df = corpus_df[~corpus_df["substrate"].isin(held_out)].copy().reset_index(drop=True)
-        val_resolved_df = _align_and_resolve_pairs(val_pairs_df, known_names, pool, threads, "cpt_val_pair")
+        val_resolved_df = _align_and_resolve_pairs(val_pairs_df, known_names, alignment_context,
+                                                   threads, "cpt_val_pair")
         val_df = val_resolved_df[["new_domain_id", "substrate", "a_domain_sequence", "code_idx"]]
         val_pair_smiles = dict(zip(val_resolved_df["substrate"], val_resolved_df["own_smiles"]))
     else:
@@ -273,7 +277,7 @@ def continue_pretrain(model: DualEncoder, base_checkpoint_name: str, pairs_df: p
 
 
     model.optimize(cp_loader, val_loader, weights_dict=class_weights, epochs=epochs,
-                    patience=patience, l_atp=l_atp, l_prop=l_prop, lr=lr, device=device)
+                    patience=patience, lr=lr, device=device)
 
    
     model.eval()
@@ -303,7 +307,9 @@ def continue_pretrain(model: DualEncoder, base_checkpoint_name: str, pairs_df: p
               f"for the saved checkpoint (this round trained on some of them)")
 
     report = {"new_pairs": new_pairs_report, "forgetting_check": forgetting_report,
-              "desc_mean": desc_mean, "desc_std": desc_std, "held_out_substrates": updated_held_out}
+              "desc_mean": desc_mean, "desc_std": desc_std, "held_out_substrates": updated_held_out,
+              # resolved pair frames (with code_idx), for the training-motif snapshot
+              "cpt_pairs_df": new_pairs_df, "cpt_val_pairs_df": val_resolved_df}
     if zero_shot_before is not None:
         report["zero_shot_check"] = zero_shot_before.merge(
             zero_shot_after, on="substrate", suffixes=("_before", "_after"))
